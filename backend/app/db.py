@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
@@ -29,8 +29,6 @@ def get_db() -> Generator[Session, None, None]:
 
 def ensure_database_exists() -> None:
     """启动时确保库存在（MySQL 容器首次启动时由 init.sql 负责，本地开发兜底）。"""
-    from urllib.parse import quote_plus
-
     import pymysql
 
     conn = pymysql.connect(
@@ -43,6 +41,8 @@ def ensure_database_exists() -> None:
     )
     try:
         with conn.cursor() as cur:
+            # 注意：ENGINE 是表级属性，CREATE DATABASE 不接受 DEFAULT ENGINE 子句
+            # （写了会报 1064 语法错误）。库级别只能指定字符集与排序规则。
             cur.execute(
                 f"CREATE DATABASE IF NOT EXISTS `{settings.db_name}` "
                 f"DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
