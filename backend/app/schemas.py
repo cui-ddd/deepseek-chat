@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class RegisterIn(BaseModel):
@@ -54,3 +54,11 @@ class ChatIn(BaseModel):
     model: str = "deepseek-flash"
     thinking: bool = True
     web_search: bool = False
+
+    @field_validator("message")
+    @classmethod
+    def message_not_blank(cls, v: str) -> str:
+        """纯空格对模型没有意义，还会白烧 token，直接在校验层拒绝。"""
+        if not v.strip():
+            raise ValueError("消息不能为空")
+        return v
