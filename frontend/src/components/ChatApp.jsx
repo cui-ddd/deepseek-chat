@@ -21,6 +21,7 @@ export default function ChatApp({ username, onLogout }) {
   const [error, setError] = useState('')
   const [editingId, setEditingId] = useState(null)
   const [editTitle, setEditTitle] = useState('')
+  const [sidebarOpen, setSidebarOpen] = useState(false)
 
   const abortRef = useRef(null)
   const scrollRef = useRef(null)
@@ -62,6 +63,7 @@ export default function ChatApp({ username, onLogout }) {
   async function openConversation(id) {
     if (streaming) return
     setActiveId(id)
+    setSidebarOpen(false)
     setError('')
     try {
       const msgs = await api.listMessages(id)
@@ -80,6 +82,7 @@ export default function ChatApp({ username, onLogout }) {
       setConversations((prev) => [conv, ...prev])
       setActiveId(conv.id)
       setMessages([])
+      setSidebarOpen(false)
       setError('')
       textareaRef.current?.focus()
     } catch (e) {
@@ -210,9 +213,12 @@ export default function ChatApp({ username, onLogout }) {
     }
   }
 
+  const closeSidebar = () => setSidebarOpen(false)
+
   return (
     <div className="app">
-      <aside className="sidebar">
+      <div className={`sidebar-backdrop ${sidebarOpen ? 'show' : ''}`} onClick={closeSidebar} />
+      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-head">
           <button className="new-chat" onClick={newConversation}>
             <span>＋</span> 新建对话
@@ -259,6 +265,10 @@ export default function ChatApp({ username, onLogout }) {
       </aside>
 
       <main className="main">
+        <div className="mobile-topbar">
+          <button title="打开会话列表" onClick={() => setSidebarOpen(true)}>☰</button>
+          <span className="topbar-title">{activeConv?.title || '新对话'}</span>
+        </div>
         <div className="messages" ref={scrollRef}>
           {messages.length === 0 && (
             <div className="welcome">
@@ -290,6 +300,20 @@ export default function ChatApp({ username, onLogout }) {
                   <div className="typing"><span /><span /><span /></div>
                 )}
                 {m.error && <div className="msg-error">{m.error}</div>}
+                {m.citations?.length > 0 && !m.pending && (
+                  <div className="citations">
+                    <div className="citations-title">参考来源</div>
+                    <ol className="citations-list">
+                      {m.citations.map((c, i) => (
+                        <li key={c.url + i}>
+                          <a href={c.url} target="_blank" rel="noreferrer">
+                            {c.title || c.url}
+                          </a>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
                 {m.content && !m.pending && (
                   <div className="msg-actions">
                     <button onClick={() => navigator.clipboard.writeText(m.content)}>复制</button>

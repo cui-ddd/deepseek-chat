@@ -1,10 +1,13 @@
 import json
+import logging
 from collections.abc import AsyncIterator
+from datetime import datetime
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -12,6 +15,8 @@ from ..db import SessionLocal, get_db
 from ..models import Conversation, Message, User
 from ..schemas import ChatIn
 from ..security import get_current_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -75,6 +80,41 @@ async def stream_deepseek(payload: dict, model: str) -> AsyncIterator[dict]:
                 yield {"event": "_chunk", "data": data}
 
 
+class ConversationGone(Exception):
+    """生成过程中会话被删除，assistant 消息无法再落库。"""
+
+
+def _save_assistant_message(conv_id: int, answer: str, thought: str) -> int:
+    """保存 assistant 回复，返回消息 id。
+
+    会话在流式期间被删除时，外键会拒绝插入。这里把这种情况识别为
+    ConversationGone，让上层给出友好提示，而不是把数据库报错原文抛给前端。
+    """
+    db = SessionLocal()
+    try:
+        msg = Message(
+            conversation_id=conv_id, role="assistant",
+            content=answer, reasoning=thought or None,
+        )
+        db.add(msg)
+        db.flush()
+        message_id = msg.id
+        db.commit()
+        return message_id
+    except IntegrityError as exc:
+        db.rollback()
+        if _is_foreign_key_error(exc):
+            raise ConversationGone from exc
+        raise
+    finally:
+        db.close()
+
+
+def _is_foreign_key_error(exc: IntegrityError) -> bool:
+    code = getattr(getattr(exc, "orig", None), "args", [None])[0]
+    return code == 1452  # MySQL: Cannot add or update a child row
+
+
 def _iter_calls(steps: list[dict]) -> list[dict]:
     """server_tool_calls 是两层结构：[step{index, calls:[call...]}]，展开成 call 列表。"""
     out: list[dict] = []
@@ -126,6 +166,9 @@ def chat(
         if conv.title in ("新对话", "") and not history:
             conv.title = payload.message.strip()[:20] or "新对话"
         conv.model = payload.model
+        # 显式刷新会话活跃时间：仅增删 Message 时 Conversation 行不会被标记为 dirty，
+        # 数据库的 ON UPDATE CURRENT_TIMESTAMP 不会触发，会话列表就会按错误的顺序排列。
+        conv.updated_at = datetime.now()
         user_msg = Message(conversation_id=conv.id, role="user", content=payload.message)
         db.add(user_msg)
         db.commit()
@@ -156,15 +199,31 @@ def chat(
                 choices = data.get("choices") or []
                 if not choices:
                     continue
-                delta = choices[0].get("delta") or {}
+                first = choices[0]
+                delta = first.get("delta") or {}
+
+                # 联网搜索的进度事件在 choices[0].server_tool_event（与 delta 并列），
+                # 在正文开始之前就到达，正好用于「流中展示来源」。
+                tool_event = first.get("server_tool_event")
+                if tool_event:
+                    ev_call = tool_event.get("call") or {}
+                    if tool_event.get("type") == "call_started":
+                        action = ev_call.get("action") or {}
+                        for q in action.get("queries") or []:
+                            q = (q or "").strip()
+                            if q and q not in queries:
+                                queries.append(q)
+                        if queries:
+                            yield sse("search", {"queries": queries, "sources": list(sources.values())})
+                    elif tool_event.get("type") == "call_completed":
+                        merged = _merge_sources(sources, [{"calls": [ev_call]}])
+                        if merged:
+                            yield sse("search", {"queries": queries, "sources": merged})
 
                 rc = delta.get("reasoning_content")
                 if rc:
                     reasoning_parts.append(rc)
                     yield sse("reasoning", {"text": rc})
-
-                # 注意：上游会把 server_tool_calls 与首段 content 放在同一个 chunk 里，
-                # 因此必须全部字段处理完，不能提前 continue。
                 stc = delta.get("server_tool_calls")
                 if stc:
                     for call in _iter_calls(stc):
@@ -195,18 +254,12 @@ def chat(
             thought = "".join(reasoning_parts)
 
             # 落库：正文入库，思考链作为该条消息的附属字段一并保存，便于刷新后回看
-            db2 = SessionLocal()
             try:
-                msg = Message(
-                    conversation_id=conv_id, role="assistant",
-                    content=answer, reasoning=thought or None,
-                )
-                db2.add(msg)
-                db2.flush()
-                message_id = msg.id
-                db2.commit()
-            finally:
-                db2.close()
+                message_id = _save_assistant_message(conv_id, answer, thought)
+            except ConversationGone:
+                # 会话在生成过程中被删除：内容已经推送给用户，但已无处保存
+                yield sse("error", {"message": "该会话已被删除，本次回复未能保存"})
+                return
 
             yield sse("done", {
                 "message_id": message_id,
@@ -215,10 +268,11 @@ def chat(
                 "sources": list(sources.values()),
                 "citations": citations,
             })
-        except httpx.HTTPError as e:
-            yield sse("error", {"message": f"网络请求失败：{e}"})
-        except Exception as e:  # 兜底，保证前端不白屏
-            yield sse("error", {"message": f"生成失败：{e}"})
+        except httpx.HTTPError:
+            yield sse("error", {"message": "网络请求失败，请稍后重试"})
+        except Exception:  # 兜底，保证前端不白屏；不把内部异常细节暴露给客户端
+            logger.exception("chat stream failed (conv=%s)", conv_id)
+            yield sse("error", {"message": "生成失败，请稍后重试"})
 
     return StreamingResponse(
         event_generator(),
