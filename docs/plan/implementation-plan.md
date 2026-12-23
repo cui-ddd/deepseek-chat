@@ -27,13 +27,17 @@
 
 - [x] 注册 → 登录 → 进入会话页
 - [x] 深度思考：reasoning 与 content 分两条事件流
-- [x] 联网搜索：返回 sources 与 citations
+- [x] 联网搜索：来源卡片在正文流式开始前出现（实测 0.8 秒，此刻正文长度 0）
+- [x] 联网搜索：正文下方渲染参考来源列表
 - [x] V4 Pro + 搜索被正确拒绝（400）
 - [x] 会话新建 / 重命名 / 删除
+- [x] 越权访问他人会话返回 404
 - [x] 前端 `npm run build` 通过
 - [x] `docker compose config` 通过
-- [ ] 浏览器端全流程走查
-- [ ] 远程仓库推送与 PR
+- [x] 三容器实跑，容器内 SSE 对话验证通过
+- [x] 浏览器端全流程走查（截图见 `docs/screenshots/`）
+- [x] 远程仓库推送与 PR（PR #1 #2 #3 均已合并）
+- [ ] main 分支保护规则（需在 GitHub 网页手动配置，见 `docs/branch-protection.md`）
 
 ## 风险与应对
 
